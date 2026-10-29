@@ -76,6 +76,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEPENDENT_ALEXA_COMPONENTS,
     DOMAIN,
+    EQUALIZER_BANDS,
     HTTP2_ERROR_THRESHOLD,
     ISSUE_URL,
     LAST_CALLED_429_BACKOFF_INITIAL_S,
@@ -150,6 +151,20 @@ CONFIG_SCHEMA = vol.Schema(
     },
     extra=vol.ALLOW_EXTRA,
 )
+
+
+def _equalizer_from_push(payload: object) -> dict | None:
+    """Return the bands from a PUSH_EQUALIZER_STATE_CHANGE payload, if all are there."""
+    if not isinstance(payload, dict):
+        return None
+    bands = {
+        "bass": payload.get("bass"),
+        "mid": payload.get("midrange"),
+        "treble": payload.get("treble"),
+    }
+    if not all(isinstance(value, int) for value in bands.values()):
+        return None
+    return bands
 
 
 def _valid_voice_summary(summary: object) -> bool:
@@ -833,6 +848,7 @@ async def async_setup_entry(hass, config_entry):
             "http2_commands": {},
             "http2_activity": {"serials": {}, "refreshed": {}},
             "http2": None,
+            "equalizer_push": False,
             "auth_info": None,
             "amazon_kids": None,
             "second_account_index": 0,
@@ -1053,6 +1069,10 @@ async def setup_alexa(hass, config_entry, login_obj: AlexaLogin):
         preferences = {}
         dnd = {}
         notification_states = []
+        equalizers = {}
+        known_devices = hass.data[DATA_ALEXAMEDIA]["accounts"][email]["devices"][
+            "media_player"
+        ]
         entity_state = {}
 
         # Try to get cached data for faster boot
@@ -1065,7 +1085,7 @@ async def setup_alexa(hass, config_entry, login_obj: AlexaLogin):
 
         _PER_TASK_TIMEOUT = 45
 
-        async def _timed(coro, fallback, label):
+        async def _timed(coro, fallback, label, timeout=_PER_TASK_TIMEOUT):
             """Wrap a coroutine with a per-task timeout and a safe fallback.
 
             Allows asyncio.gather() to complete even when one slow API call
@@ -1073,13 +1093,13 @@ async def setup_alexa(hass, config_entry, login_obj: AlexaLogin):
             the whole block.
             """
             try:
-                return await asyncio.wait_for(coro, timeout=_PER_TASK_TIMEOUT)
+                return await asyncio.wait_for(coro, timeout=timeout)
             except asyncio.TimeoutError:
                 _LOGGER.warning(
                     "%s: API call '%s' timed out after %ds; using default",
                     hide_email(email),
                     label,
-                    _PER_TASK_TIMEOUT,
+                    timeout,
                 )
                 return fallback
 
@@ -1205,6 +1225,57 @@ async def setup_alexa(hass, config_entry, login_obj: AlexaLogin):
                             notification_states,
                             *optional_task_results,
                         ) = await asyncio.gather(*tasks)
+
+                    # Bass, mid and treble need a request per device, so they are
+                    # read once and then kept up to date by push. While push is
+                    # down they are read every refresh, and once more when it's back.
+                    push = bool(account["http2"])
+                    read_all = not (push and account["equalizer_push"])
+                    eq_devices = [
+                        device
+                        for device in devices or []
+                        if not (include and device["accountName"] not in include)
+                        and not (exclude and device["accountName"] in exclude)
+                        and (
+                            read_all
+                            or "equalizer"
+                            not in known_devices.get(device["serialNumber"], {})
+                        )
+                        and any(
+                            capability in device.get("capabilities", [])
+                            for capability in EQUALIZER_BANDS.values()
+                        )
+                    ]
+                    eq_results = await asyncio.gather(
+                        *(
+                            _timed(
+                                AlexaAPI.get_equalizer(
+                                    login_obj,
+                                    device["serialNumber"],
+                                    device["deviceType"],
+                                ),
+                                None,
+                                "get_equalizer",
+                                timeout=10,
+                            )
+                            for device in eq_devices
+                        ),
+                        return_exceptions=True,
+                    )
+                    for device, result in zip(eq_devices, eq_results):
+                        if isinstance(result, AlexapyLoginError):
+                            raise result
+                        if isinstance(result, BaseException):
+                            _LOGGER.debug(
+                                "%s: Couldn't read the equalizer of %s: %s",
+                                hide_email(email),
+                                hide_serial(device["serialNumber"]),
+                                result,
+                            )
+                            result = None
+                        equalizers[device["serialNumber"]] = result
+                    # Keep reading them all until a refresh with push gets every one
+                    account["equalizer_push"] = push and all(equalizers.values())
 
                     fetch_time = time.monotonic() - start_fetch
                     _LOGGER.debug(
@@ -1473,8 +1544,19 @@ async def setup_alexa(hass, config_entry, login_obj: AlexaLogin):
                         device["notification_software_version"] = dev["softwareVersion"]
                         hass.data[DATA_ALEXAMEDIA]["accounts"][email]["devices"][
                             "number"
-                        ].setdefault(serial, {"notification_volume": True})
+                        ].setdefault(serial, {})["notification_volume"] = True
                         break
+
+            equalizer = equalizers.get(serial) or known_devices.get(serial, {}).get(
+                "equalizer"
+            )
+            if equalizer:
+                device["equalizer"] = equalizer
+            for band, capability in EQUALIZER_BANDS.items():
+                if capability in device.get("capabilities", []):
+                    hass.data[DATA_ALEXAMEDIA]["accounts"][email]["devices"][
+                        "number"
+                    ].setdefault(serial, {})[band] = True
 
             hass.data[DATA_ALEXAMEDIA]["accounts"][email]["auth_info"] = device[
                 "auth_info"
@@ -2872,6 +2954,11 @@ async def setup_alexa(hass, config_entry, login_obj: AlexaLogin):
                         )
 
                     if serial and serial in existing_serials:
+                        bands = _equalizer_from_push(json_payload)
+                        if bands:
+                            hass.data[DATA_ALEXAMEDIA]["accounts"][email]["devices"][
+                                "media_player"
+                            ].get(serial, {})["equalizer"] = bands
                         _LOGGER.debug(
                             "Updating media_player equalizer state %s",
                             hide_serial(json_payload),

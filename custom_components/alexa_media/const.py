@@ -55,6 +55,13 @@ DEPENDENT_ALEXA_COMPONENTS = [
     "number",
 ]
 
+# Equalizer band and the capability a device lists when it has it
+EQUALIZER_BANDS = {
+    "bass": "EQUALIZER_CONTROLLER_BASS",
+    "mid": "EQUALIZER_CONTROLLER_MIDRANGE",
+    "treble": "EQUALIZER_CONTROLLER_TREBLE",
+}
+
 HTTP_COOKIE_HEADER = "# HTTP Cookie File"
 CONF_ACCOUNTS = "accounts"
 CONF_DEBUG = "debug"
