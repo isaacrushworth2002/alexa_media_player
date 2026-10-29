@@ -275,11 +275,20 @@
       }
     },
     "number": {
+      "bass": {
+        "name": "Bass"
+      },
+      "mid": {
+        "name": "Mid"
+      },
       "notification_volume": {
         "name": "Alarm and notification volume"
       },
       "display_brightness": {
         "name": "Display brightness"
+      },
+      "treble": {
+        "name": "Treble"
       }
     },
     "switch": {

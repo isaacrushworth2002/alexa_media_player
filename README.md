@@ -33,7 +33,8 @@ Allows for control of Amazon Echo products as home assistant media devices with 
   notifications through `notify.alexa_media`.
 - Run Alexa routines, skills, sounds and text commands from `play_media`.
 - Next alarm, timer and reminder sensors with dismissal events.
-- Do Not Disturb, shuffle and repeat switches; alarm and notification volume.
+- Do Not Disturb, shuffle and repeat switches; alarm and notification volume;
+  bass, mid and treble.
 - Echo temperature, Amazon Indoor Air Quality Monitor sensors and Alexa Guard.
 - Amazon Kids child-mode switch, select and binary sensor.
 - Optional extended discovery of lights, smart plugs/switches, contact sensors

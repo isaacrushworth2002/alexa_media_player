@@ -2,15 +2,26 @@
 
 import asyncio
 from datetime import datetime
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from alexapy import AlexaAPI
+from alexapy.errors import (
+    AlexapyConnectionError,
+    AlexapyLoginError,
+    AlexapyTooManyRequestsError,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, CONF_URL
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.entity_component import async_update_entity
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 
+from custom_components import alexa_media
 from custom_components.alexa_media.const import (
     CONF_EXCLUDE_DEVICES,
     CONF_INCLUDE_DEVICES,
@@ -68,6 +79,7 @@ def amazon_api():
         patch.object(AlexaAPI, "get_device_preferences", AsyncMock(return_value={})),
         patch.object(AlexaAPI, "get_dnd_state", AsyncMock(return_value={})),
         patch.object(AlexaAPI, "get_notification_states", AsyncMock(return_value=[])),
+        patch.object(AlexaAPI, "get_equalizer", AsyncMock(return_value=None)),
         patch.object(AlexaAPI, "get_authentication", AsyncMock(return_value={})),
         patch.object(
             AlexaAPI, "get_network_details", AsyncMock(return_value={})
@@ -266,3 +278,238 @@ async def test_successful_discovery_prunes_stale_devices(hass, amazon_api):
     registry = dr.async_get(hass)
     assert registry.async_get(echo_device.id) is not None
     assert registry.async_get(stale_device.id) is None
+
+
+def _equalizer_echo(serial=DEVICE_SERIAL, name="Kitchen Echo"):
+    """Return an Echo that lists a bass and a treble band."""
+    return {
+        **_sample_echo_device(),
+        "serialNumber": serial,
+        "accountName": name,
+        "appDeviceList": [],
+        "clusterMembers": [],
+        "parentClusters": [],
+        "deviceOwnerCustomerId": "CUSTOMER",
+        "capabilities": [
+            "MUSIC_SKILL",
+            "EQUALIZER_CONTROLLER_BASS",
+            "EQUALIZER_CONTROLLER_TREBLE",
+        ],
+    }
+
+
+@pytest.fixture
+def media_player_api():
+    """Patch what a registered media player needs."""
+    auth = {
+        "authenticated": True,
+        "canAccessPrimeMusicContent": False,
+        "customerEmail": EMAIL,
+        "customerId": "CUSTOMER",
+        "customerName": "Test",
+    }
+    with (
+        patch.object(AlexaAPI, "get_authentication", AsyncMock(return_value=auth)),
+        # The media player's own API client isn't needed here
+        patch(
+            "custom_components.alexa_media.entity.AlexaAPI",
+            MagicMock(
+                return_value=AsyncMock(update_login=MagicMock(return_value=False))
+            ),
+        ),
+    ):
+        yield
+
+
+def _band_states(hass, serial=DEVICE_SERIAL):
+    """Return each band's state, or None when it has no number."""
+    registry = er.async_get(hass)
+    result = {}
+    for band in ("bass", "mid", "treble"):
+        entity_id = registry.async_get_entity_id("number", DOMAIN, f"{serial}_{band}")
+        result[band] = entity_id and hass.states.get(entity_id).state
+    return result
+
+
+async def _refresh_numbers(hass):
+    """Refresh the coordinator, then poll the numbers."""
+    account = hass.data[DATA_ALEXAMEDIA]["accounts"][EMAIL]
+    await account["coordinator"].async_refresh()
+    for entity_id in hass.states.async_entity_ids("number"):
+        await async_update_entity(hass, entity_id)
+    await hass.async_block_till_done()
+
+
+async def test_equalizer_numbers_follow_the_echo(hass, amazon_api, media_player_api):
+    """An Echo gets a number for each band it lists, read until Amazon answers."""
+    devices, _network_details = amazon_api
+    entry, _device = _entry_with_registered_device(hass)
+    devices.return_value = [_equalizer_echo()]
+
+    with patch.object(
+        AlexaAPI,
+        "get_equalizer",
+        AsyncMock(
+            side_effect=[
+                None,
+                {"bass": -1, "mid": 4, "treble": 2},
+                {"bass": 3, "mid": 4, "treble": 2},
+                {"bass": 3, "mid": 4, "treble": 2},
+                AlexapyTooManyRequestsError(),
+                {"bass": 3, "mid": 4, "treble": -5},
+                {"message": "not an equalizer"},
+                {"bass": 0, "mid": 0, "treble": 1},
+            ]
+        ),
+    ) as get_equalizer:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        account = hass.data[DATA_ALEXAMEDIA]["accounts"][EMAIL]
+        http2 = account["http2"]
+        assert _band_states(hass) == {
+            "bass": "unavailable",
+            "mid": None,
+            "treble": "unavailable",
+        }
+
+        await _refresh_numbers(hass)
+        assert _band_states(hass) == {"bass": "-1", "mid": None, "treble": "2"}
+        assert account["http2"]
+
+        # With push up, nothing is read again
+        await _refresh_numbers(hass)
+        assert get_equalizer.await_count == 2
+
+        # Without push, every refresh reads, so changes made in the app show up
+        account["http2"] = None
+        await _refresh_numbers(hass)
+        assert _band_states(hass) == {"bass": "3", "mid": None, "treble": "2"}
+        await _refresh_numbers(hass)
+        assert get_equalizer.await_count == 4
+
+        # Once push is back, one more read catches anything missed meanwhile,
+        # tried again if Amazon turns it away, without losing the refresh
+        account["http2"] = http2
+        await _refresh_numbers(hass)
+        assert account["coordinator"].last_update_success
+        assert _band_states(hass) == {"bass": "3", "mid": None, "treble": "2"}
+        await _refresh_numbers(hass)
+        assert _band_states(hass) == {"bass": "3", "mid": None, "treble": "-5"}
+        await _refresh_numbers(hass)
+        assert get_equalizer.await_count == 6
+
+        # A reconnect with no refresh in between also gets one more read,
+        # and a malformed answer keeps the last levels
+        account["http2"] = MagicMock()
+        await _refresh_numbers(hass)
+        assert _band_states(hass) == {"bass": "3", "mid": None, "treble": "-5"}
+        await _refresh_numbers(hass)
+        assert _band_states(hass) == {"bass": "0", "mid": None, "treble": "1"}
+        await _refresh_numbers(hass)
+
+    assert get_equalizer.await_count == 8
+    assert get_equalizer.await_args.args[1:] == (DEVICE_SERIAL, "A3RMGO6LYLH7YN")
+
+
+async def test_equalizer_push_is_kept_over_an_older_read(
+    hass, amazon_api, media_player_api
+):
+    """A push updates the numbers, even when it lands while a read is out."""
+    devices, _network_details = amazon_api
+    entry, _device = _entry_with_registered_device(hass)
+    devices.return_value = [_equalizer_echo()]
+
+    async def push(bass, treble):
+        handler = alexa_media.HTTP2EchoClient.call_args.kwargs["msg_callback"]
+        payload = {
+            "bass": bass,
+            "midrange": 0,
+            "treble": treble,
+            "dopplerId": {"deviceSerialNumber": DEVICE_SERIAL},
+        }
+        resource = {
+            "command": "PUSH_EQUALIZER_STATE_CHANGE",
+            "payload": json.dumps(payload),
+        }
+        update = {"resourceMetadata": json.dumps(resource)}
+        await handler({"directive": {"payload": {"renderingUpdates": [update]}}})
+
+    with patch.object(
+        AlexaAPI,
+        "get_equalizer",
+        AsyncMock(return_value={"bass": -1, "mid": 0, "treble": 2}),
+    ) as get_equalizer:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await _refresh_numbers(hass)
+
+        await push(5, 6)
+        await _refresh_numbers(hass)
+        assert _band_states(hass) == {"bass": "5", "mid": None, "treble": "6"}
+
+        async def read_with_push_in_flight(*args):
+            await push(-4, -3)
+            return {"bass": 5, "mid": 0, "treble": 6}
+
+        get_equalizer.side_effect = read_with_push_in_flight
+        hass.data[DATA_ALEXAMEDIA]["accounts"][EMAIL]["http2"] = MagicMock()
+        await _refresh_numbers(hass)
+
+    assert _band_states(hass) == {"bass": "-4", "mid": None, "treble": "-3"}
+
+
+async def test_equalizer_failure_only_retries_that_echo(
+    hass, amazon_api, media_player_api
+):
+    """One Echo that can't be read doesn't hold back or re-read the others."""
+    devices, _network_details = amazon_api
+    entry, _device = _entry_with_registered_device(hass)
+    other = "G090YYYYYYYYYYYY"
+    devices.return_value = [_equalizer_echo(), _equalizer_echo(other, "Office Echo")]
+
+    async def read(login, serial, device_type):
+        if serial == other:
+            raise AlexapyConnectionError()
+        return {"bass": 1, "mid": 0, "treble": 2}
+
+    with patch.object(
+        AlexaAPI, "get_equalizer", AsyncMock(side_effect=read)
+    ) as get_equalizer:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await _refresh_numbers(hass)
+        get_equalizer.reset_mock()
+        await _refresh_numbers(hass)
+
+    assert [call.args[1] for call in get_equalizer.await_args_list] == [other]
+    assert _band_states(hass) == {"bass": "1", "mid": None, "treble": "2"}
+    assert _band_states(hass, other)["bass"] == "unavailable"
+
+
+async def test_equalizer_login_error_asks_for_relogin(
+    hass, amazon_api, media_player_api
+):
+    """A login error from the equalizer read is reported like any other."""
+    devices, _network_details = amazon_api
+    entry, _device = _entry_with_registered_device(hass)
+    devices.return_value = [_equalizer_echo()]
+    events = async_capture_events(hass, "alexa_media_relogin_required")
+
+    with patch.object(
+        AlexaAPI,
+        "get_equalizer",
+        AsyncMock(return_value={"bass": 1, "mid": 0, "treble": 2}),
+    ) as get_equalizer:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await _refresh_numbers(hass)
+        assert not events
+
+        # Only the event matters here, not the relogin it starts
+        alexa_media._pop_relogin_listeners(hass, EMAIL)
+        get_equalizer.side_effect = AlexapyLoginError
+        hass.data[DATA_ALEXAMEDIA]["accounts"][EMAIL]["http2"] = None
+        await _refresh_numbers(hass)
+
+    assert len(events) == 1
+    assert _band_states(hass) == {"bass": "1", "mid": None, "treble": "2"}
