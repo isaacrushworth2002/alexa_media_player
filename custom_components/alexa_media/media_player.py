@@ -284,6 +284,7 @@ class AlexaClient(MediaPlayerDevice, AlexaMedia):
         self._last_called_timestamp = None
         self._last_called_summary = None
         self._last_called_response = None
+        self._last_called_person = None
         # Do not Disturb state
         self._dnd = None
         # Polling state
@@ -518,6 +519,7 @@ class AlexaClient(MediaPlayerDevice, AlexaMedia):
                 self._last_called_timestamp = event["last_called_change"]["timestamp"]
                 self._last_called_summary = event["last_called_change"].get("summary")
                 self._last_called_response = event["last_called_change"].get("response")
+                self._last_called_person = event["last_called_change"].get("person")
                 if self.hass and self.schedule_update_ha_state:
                     self.schedule_update_ha_state()
                 _LOGGER.debug("[handle event] Updating notify targets")
@@ -876,6 +878,9 @@ class AlexaClient(MediaPlayerDevice, AlexaMedia):
                 self._last_called_response = self.hass.data[DATA_ALEXAMEDIA][
                     "accounts"
                 ][self._login.email]["last_called"].get("response")
+                self._last_called_person = self.hass.data[DATA_ALEXAMEDIA]["accounts"][
+                    self._login.email
+                ]["last_called"].get("person")
                 _LOGGER.debug("[refresh] Updating notify targets")
                 await self._update_notify_targets()
             if skip_api and self.hass:
@@ -2010,6 +2015,7 @@ class AlexaClient(MediaPlayerDevice, AlexaMedia):
             "last_called_timestamp": self._last_called_timestamp,
             "last_called_summary": self._last_called_summary,
             "last_called_response": self._last_called_response,
+            "last_called_person": self._last_called_person,
             "connected_bluetooth": self._connected_bluetooth,
             "bluetooth_list": self._bluetooth_list,
             "history_records": self._history_records,
@@ -2124,6 +2130,7 @@ class AlexaClient(MediaPlayerDevice, AlexaMedia):
                 "timestamp": self._last_called_timestamp,
                 "summary": self._last_called_summary,
                 "response": self._last_called_response,
+                "person": self._last_called_person,
             }
 
             _LOGGER.debug("Firing alexa_media_last_called_event")

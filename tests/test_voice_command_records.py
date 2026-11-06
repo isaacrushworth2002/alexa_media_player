@@ -2,6 +2,7 @@
 
 from custom_components.alexa_media import (
     _collect_new_voice_records,
+    _select_last_called_payload_from_records,
     _take_new_voice_records,
 )
 from custom_components.alexa_media.const import LAST_CALLED_STALE_FUDGE_MS as FUDGE
@@ -41,6 +42,7 @@ def test_burst_on_one_device_returns_every_record_oldest_first():
         "timestamp": 4000,
         "summary": "add butter",
         "response": "Added butter.",
+        "person": None,
     }
     assert result[0]["response"] is None
 
@@ -82,6 +84,7 @@ def test_invalid_records_are_skipped():
             "timestamp": 1700,
             "summary": "turn on the light",
             "response": None,
+            "person": None,
         }
     ]
 
@@ -122,8 +125,24 @@ def test_string_timestamp_and_non_string_fields():
             "timestamp": 2000,
             "summary": "string timestamp",
             "response": "42",
+            "person": None,
         }
     ]
+
+
+def test_recognised_speaker_is_passed_through():
+    """The Voice ID first name from alexapy reaches the event and last_called."""
+    record = {
+        **_record("ECHO_A", 2000, "turn on the light"),
+        "personFirstName": "Alice",
+    }
+
+    voice_records = _collect_new_voice_records([record], 0, 2000, SERIALS)
+    assert voice_records[0]["person"] == "Alice"
+    payload, _ = _select_last_called_payload_from_records(
+        [record], [{"serial": "ECHO_A", "activity_ts": 2000}], {}, SERIALS
+    )
+    assert payload["person"] == "Alice"
 
 
 def test_empty_or_missing_records():

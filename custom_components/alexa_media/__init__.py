@@ -429,6 +429,7 @@ def _select_last_called_payload_from_records(
                 "timestamp": ts,
                 "summary": summary,
                 "response": (record.get("alexaResponse") or "").strip() or None,
+                "person": record.get("personFirstName"),
             }
             return payload, {key}
 
@@ -468,6 +469,7 @@ def _collect_new_voice_records(
                 "timestamp": ts,
                 "summary": summary,
                 "response": str(record.get("alexaResponse") or "").strip() or None,
+                "person": record.get("personFirstName"),
             }
         )
     found.sort(key=lambda item: item["timestamp"])
