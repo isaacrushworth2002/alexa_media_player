@@ -16,6 +16,7 @@ import voluptuous as vol
 from custom_components.alexa_media.const import DATA_ALEXAMEDIA
 from custom_components.alexa_media.services import (
     CREATE_ALARM_SCHEMA,
+    UPDATE_ALARM_SCHEMA,
     AlexaMediaServices,
     next_alarm_time,
     resolve_alarm_schedule,
@@ -290,6 +291,118 @@ async def test_enable_alarm_unknown_repeat():
         await services.enable_alarm(call(alarm_id="idx-1"))
     enable.assert_not_awaited()
     schedule.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "when", "recurrence", "sound_id"),
+    [
+        ({}, "2026-10-20T07:15:00", None, "system_alerts_melodic_02"),
+        (
+            {"originalDate": "2026-10-30"},
+            "2026-10-30T07:15:00",
+            None,
+            "system_alerts_melodic_02",
+        ),
+        (
+            {"recurringPattern": "P1D", "originalDate": "2026-10-21"},
+            "2026-10-20T07:15:00",
+            {"freq": "DAILY", "byDay": [], "interval": 1},
+            "system_alerts_melodic_02",
+        ),
+        (
+            {
+                "recurringPattern": "XXXX-WXX-1",
+                "rRuleData": {"byWeekDays": ["MO", "WE"]},
+            },
+            "2026-10-21T07:15:00",
+            {"freq": "WEEKLY", "byDay": ["MO", "WE"], "interval": 1},
+            "system_alerts_melodic_02",
+        ),
+        (
+            {"musicAlarmId": "music-1"},
+            "2026-10-20T07:15:00",
+            None,
+            "MUSIC-music-1",
+        ),
+    ],
+)
+async def test_update_alarm(changes, when, recurrence, sound_id):
+    services, login, schedule = make_services({**ALARM, **changes})
+    with patch.object(
+        AlexaAPI, "update_alarm", autospec=True, return_value=True
+    ) as update:
+        assert await services.update_alarm(
+            call(alarm_id="idx-1", time=datetime.time(7, 15))
+        )
+
+    update.assert_awaited_once_with(login, "idx-1", when, recurrence, sound_id)
+    schedule.assert_called_once_with(
+        services.hass, EMAIL, device_serial=SERIAL, reason="update_alarm"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"recurringPattern": "P1M"}, "repeats"),
+        ({"originalDate": None}, "no date"),
+    ],
+)
+async def test_update_alarm_unreadable_schedule(changes, message):
+    services, _, schedule = make_services({**ALARM, **changes})
+    with (
+        patch.object(AlexaAPI, "update_alarm", autospec=True) as update,
+        pytest.raises(ServiceValidationError, match=message),
+    ):
+        await services.update_alarm(call(alarm_id="idx-1", time=datetime.time(7, 15)))
+    update.assert_not_awaited()
+    schedule.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_alarm_uses_echo_time_zone():
+    services, _, _ = make_services()
+    services.hass.data[DATA_ALEXAMEDIA]["accounts"][EMAIL]["devices"] = {
+        "media_player": {SERIAL: {"timeZoneId": "Asia/Tokyo"}}
+    }
+    tokyo = dt_util.get_time_zone("Asia/Tokyo")
+    # 07:00 for HA, but already 16:00 on the Echo
+    with (
+        patch(
+            "custom_components.alexa_media.services.dt_util.now",
+            side_effect=lambda tz=None: (
+                NOW + datetime.timedelta(hours=9) if tz is tokyo else NOW
+            ),
+        ),
+        patch.object(
+            AlexaAPI, "update_alarm", autospec=True, return_value=True
+        ) as update,
+    ):
+        await services.update_alarm(call(alarm_id="idx-1", time=datetime.time(8, 0)))
+
+    assert update.call_args.args[2] == "2026-10-21T08:00:00"
+
+
+@pytest.mark.asyncio
+async def test_update_alarm_failed():
+    services, _, schedule = make_services()
+    with (
+        patch.object(AlexaAPI, "update_alarm", autospec=True, return_value=False),
+        pytest.raises(HomeAssistantError),
+    ):
+        await services.update_alarm(call(alarm_id="idx-1", time=datetime.time(7, 15)))
+    schedule.assert_not_called()
+
+
+def test_update_schema():
+    data = UPDATE_ALARM_SCHEMA(
+        {"entity_id": ENTITY_ID, "alarm_id": "idx-1", "time": "07:15"}
+    )
+    assert data["time"] == datetime.time(7, 15)
+    with pytest.raises(vol.Invalid):
+        UPDATE_ALARM_SCHEMA({"entity_id": ENTITY_ID, "alarm_id": "idx-1"})
 
 
 @pytest.mark.asyncio

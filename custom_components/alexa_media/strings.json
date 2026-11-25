@@ -248,6 +248,24 @@
         }
       }
     },
+    "update_alarm": {
+      "name": "Update alarm",
+      "description": "Changes the time of an Echo alarm and turns it on. Its repeat days and sound are kept.",
+      "fields": {
+        "entity_id": {
+          "name": "Select media player:",
+          "description": "Echo device the alarm is on"
+        },
+        "alarm_id": {
+          "name": "Alarm ID",
+          "description": "The alarm's id, from the sorted_all attribute of the device's next alarm sensor"
+        },
+        "time": {
+          "name": "Time",
+          "description": "New time the alarm rings"
+        }
+      }
+    },
     "list_alarms": {
       "name": "List alarms (experimental)",
       "description": "Returns cached alarm metadata for one Echo, including music station/provider.",

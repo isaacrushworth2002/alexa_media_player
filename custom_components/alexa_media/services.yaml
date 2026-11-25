@@ -214,6 +214,21 @@ skip_next_alarm:
     Check the next alarm sensor after it refreshes before calling again.
   fields: *alarm_fields
 
+update_alarm:
+  name: Update alarm
+  description: >-
+    Change the time of an Echo alarm and turn it on. Its repeat days and sound
+    are kept.
+  fields:
+    <<: *alarm_fields
+    time:
+      name: Time
+      description: New time the alarm rings.
+      required: true
+      example: "06:30:00"
+      selector:
+        time:
+
 repeat_last_message:
   name: Repeat Last Message
   description: >

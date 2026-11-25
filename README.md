@@ -60,6 +60,7 @@ Allows for control of Amazon Echo products as home assistant media devices with 
 | `alexa_media.disable_alarm`            | Turn off an Echo alarm without deleting it.           |
 | `alexa_media.delete_alarm`             | Delete an Echo alarm.                                 |
 | `alexa_media.skip_next_alarm`          | Skip the next scheduled alarm.                        |
+| `alexa_media.update_alarm`             | Change the time of an Echo alarm.                     |
 
 # Events
 

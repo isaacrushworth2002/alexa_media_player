@@ -25,6 +25,12 @@ SERIAL = "SERIAL"
         ("disable_alarm", {"alarm_id": "idx"}, POLICY_CONTROL, "disable_alarm"),
         ("skip_next_alarm", {"alarm_id": "idx"}, POLICY_CONTROL, "skip_next_alarm"),
         ("delete_alarm", {"alarm_id": "idx"}, POLICY_CONTROL, "delete_notification"),
+        (
+            "update_alarm",
+            {"alarm_id": "idx", "time": "06:30"},
+            POLICY_CONTROL,
+            "update_alarm",
+        ),
         ("amazon_kids_enable", {"child": "Alex"}, POLICY_CONTROL, "enable_child_mode"),
         ("amazon_kids_disable", {}, POLICY_CONTROL, "disable_child_mode"),
         ("restore_volume", {}, POLICY_CONTROL, None),

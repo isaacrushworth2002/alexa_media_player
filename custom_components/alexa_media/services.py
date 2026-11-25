@@ -52,6 +52,7 @@ from .const import (
     SERVICE_REPEAT_LAST_MESSAGE,
     SERVICE_RESTORE_VOLUME,
     SERVICE_SKIP_NEXT_ALARM,
+    SERVICE_UPDATE_ALARM,
     SERVICE_UPDATE_LAST_CALLED,
 )
 from .helpers import _catch_login_errors, report_relogin_required, safe_get
@@ -121,6 +122,7 @@ ALARM_SCHEMA = vol.Schema(
         vol.Required(ATTR_ALARM_ID): cv.string,
     }
 )
+UPDATE_ALARM_SCHEMA = ALARM_SCHEMA.extend({vol.Required(ATTR_TIME): cv.time})
 
 
 def alarm_days(alarm: dict[str, Any]) -> list[str]:
@@ -328,6 +330,11 @@ SERVICE_DEFS: tuple[AlexaServiceDef, ...] = (
         name=SERVICE_SKIP_NEXT_ALARM,
         schema=ALARM_SCHEMA,
         handler="skip_next_alarm",
+    ),
+    AlexaServiceDef(
+        name=SERVICE_UPDATE_ALARM,
+        schema=UPDATE_ALARM_SCHEMA,
+        handler="update_alarm",
     ),
 )
 
@@ -1007,6 +1014,50 @@ class AlexaMediaServices:
             serial,
             entity_id,
             SERVICE_DELETE_ALARM,
+        )
+
+    async def update_alarm(self, call: ServiceCall) -> bool:
+        """Change the time of an alarm, which also turns it on.
+
+        Arguments:
+            call.ATTR_ENTITY_ID {str} -- Alexa Media Player entity.
+            call.ATTR_ALARM_ID {str} -- Alarm id or notificationIndex.
+            call.ATTR_TIME {time} -- New time the alarm rings.
+
+        """
+        entity_id = call.data.get(ATTR_ENTITY_ID)
+        await self._check_entity_permissions(call, (entity_id,), POLICY_CONTROL)
+        login_obj, serial, alarm, time_zone = self._resolve_alarm(
+            entity_id, call.data.get(ATTR_ALARM_ID)
+        )
+        days = alarm_days(alarm)
+        if alarm.get("recurringPattern") and not days:
+            raise ServiceValidationError(
+                f"Can't tell when alarm {alarm.get('id')} on {entity_id} repeats"
+            )
+        # A one-off keeps its date unless the new time has already passed then.
+        start = None
+        if not days:
+            try:
+                start = datetime.date.fromisoformat(alarm["originalDate"])
+            except (KeyError, TypeError, ValueError) as err:
+                raise ServiceValidationError(
+                    f"Alarm {alarm.get('id')} on {entity_id} has no date"
+                ) from err
+        when = next_alarm_time(call.data.get(ATTR_TIME), days, start, time_zone)
+        # Amazon replaces the schedule, so the repeat has to be sent again.
+        return await self._change_alarm(
+            AlexaAPI.update_alarm(
+                login_obj,
+                alarm["notificationIndex"],
+                when,
+                alarm_recurrence(days),
+                alarm_sound(alarm),
+            ),
+            login_obj,
+            serial,
+            entity_id,
+            SERVICE_UPDATE_ALARM,
         )
 
     async def get_history_records(self, call: ServiceCall) -> bool:
